@@ -39,24 +39,45 @@
 
   // ---------- storage ----------
 
-  function usedKey(subject) {
-    return 'quiz-used-' + subject;
-  }
-
-  function getUsed(subject) {
+  function readList(key) {
     try {
-      var raw = localStorage.getItem(usedKey(subject));
+      var raw = localStorage.getItem(key);
       return raw ? JSON.parse(raw) : [];
     } catch (e) {
       return [];
     }
   }
 
-  function saveUsed(subject, ids) {
+  function writeList(key, ids) {
     try {
-      localStorage.setItem(usedKey(subject), JSON.stringify(ids));
+      localStorage.setItem(key, JSON.stringify(ids));
     } catch (e) {
       // storage unavailable: session still works, just no memory between visits
+    }
+  }
+
+  function usedKey(subject) { return 'quiz-used-' + subject; }
+  function wrongKey(subject) { return 'quiz-wrong-' + subject; }
+
+  function getUsed(subject) { return readList(usedKey(subject)); }
+  function saveUsed(subject, ids) { writeList(usedKey(subject), ids); }
+
+  function getWrong(subject) { return readList(wrongKey(subject)); }
+
+  function addWrong(subject, id) {
+    var ids = getWrong(subject);
+    if (ids.indexOf(id) === -1) {
+      ids.push(id);
+      writeList(wrongKey(subject), ids);
+    }
+  }
+
+  function removeWrong(subject, id) {
+    var ids = getWrong(subject);
+    var idx = ids.indexOf(id);
+    if (idx !== -1) {
+      ids.splice(idx, 1);
+      writeList(wrongKey(subject), ids);
     }
   }
 
@@ -81,32 +102,45 @@
 
   // ---------- session building ----------
 
+  // Order of play for a subject:
+  //   1. questions not asked yet in this round
+  //   2. when every question has been asked: a review quiz of the
+  //      questions answered wrong (until they are answered right)
+  //   3. then the round starts over
   function buildSession(subject) {
     var bank = SUBJECTS[subject].bank;
+    var byId = {};
+    bank.forEach(function (q) { byId[q.id] = q; });
+
     var used = {};
     getUsed(subject).forEach(function (id) { used[id] = true; });
 
+    var unused = bank.filter(function (q) { return !used[q.id]; });
+    var mode = 'normal';
     var session = [];
-    var inSession = {};
 
-    while (session.length < SESSION_SIZE) {
-      var avail = bank.filter(function (q) {
-        return !used[q.id] && !inSession[q.id];
-      });
-      if (avail.length === 0) {
-        if (session.length >= bank.length) break;
-        used = {}; // every question has been asked: start a new round
-        continue;
-      }
-      shuffle(avail);
-      for (var i = 0; i < avail.length && session.length < SESSION_SIZE; i++) {
-        session.push(avail[i]);
-        inSession[avail[i].id] = true;
-        used[avail[i].id] = true;
+    if (unused.length > 0) {
+      shuffle(unused);
+      session = unused.slice(0, SESSION_SIZE);
+      session.forEach(function (q) { used[q.id] = true; });
+      saveUsed(subject, Object.keys(used));
+    } else {
+      var wrong = getWrong(subject)
+        .map(function (id) { return byId[id]; })
+        .filter(Boolean);
+      if (wrong.length > 0) {
+        mode = 'mistakes';
+        shuffle(wrong);
+        session = wrong.slice(0, SESSION_SIZE);
+      } else {
+        var fresh = bank.slice();
+        shuffle(fresh);
+        session = fresh.slice(0, SESSION_SIZE);
+        saveUsed(subject, session.map(function (q) { return q.id; }));
       }
     }
-    saveUsed(subject, Object.keys(used));
-    return session;
+
+    return { questions: session, mode: mode };
   }
 
   // ---------- screens ----------
@@ -120,28 +154,35 @@
     var row = el('div', 'subject-buttons');
     Object.keys(SUBJECTS).forEach(function (key) {
       var s = SUBJECTS[key];
+      var pending = getWrong(key).length;
+      var info = s.description + ' - ' + s.bank.length + ' questions';
+      if (pending > 0) info += ', ' + pending + ' to review';
+
       var btn = el('button', 'subject-btn');
       btn.type = 'button';
       btn.appendChild(el('strong', null, s.label));
-      btn.appendChild(el('span', null, s.description + ' - ' + s.bank.length + ' questions'));
+      btn.appendChild(el('span', null, info));
       btn.addEventListener('click', function () { startQuiz(key); });
       row.appendChild(btn);
     });
     app.appendChild(row);
 
-    app.appendChild(el('p', 'muted', 'Each session has 25 questions. Questions already asked in earlier sessions are set aside until all questions for the subject have been asked.'));
+    app.appendChild(el('p', 'muted',
+      'Each session has 25 questions. Questions already asked are set aside until every question has been asked; ' +
+      'then the ones you answered wrong come back as a review quiz before the pool starts over.'));
   }
 
   function startQuiz(subject) {
-    var session = buildSession(subject);
-    if (session.length === 0) {
+    var built = buildSession(subject);
+    if (built.questions.length === 0) {
       renderHome();
       return;
     }
     state = {
       subject: subject,
-      questions: session,
-      answers: session.map(function () { return null; }),
+      questions: built.questions,
+      mode: built.mode,
+      answers: built.questions.map(function () { return null; }),
       index: 0
     };
     renderQuestion();
@@ -149,17 +190,19 @@
 
   function renderQuestion() {
     var q = state.questions[state.index];
+    var chosen = state.answers[state.index];
+    var answered = chosen !== null;
 
     app.textContent = '';
 
     var meta = el('div', 'question-meta');
-    meta.appendChild(el('span', null, SUBJECTS[state.subject].label));
+    meta.appendChild(el('span', null, SUBJECTS[state.subject].label + (state.mode === 'mistakes' ? ' - Mistakes review' : '')));
     meta.appendChild(el('span', null, 'Question ' + (state.index + 1) + ' of ' + state.questions.length));
     app.appendChild(meta);
 
     var bar = el('div', 'progress-bar');
     var fill = el('div', 'progress-fill');
-    fill.style.width = Math.round(((state.index) / state.questions.length) * 100) + '%';
+    fill.style.width = Math.round((state.index / state.questions.length) * 100) + '%';
     bar.appendChild(fill);
     app.appendChild(bar);
 
@@ -172,28 +215,47 @@
       btn.type = 'button';
       btn.appendChild(el('span', 'option-letter', LETTERS[i] + '.'));
       btn.appendChild(document.createTextNode(text));
-      if (state.answers[state.index] === i) btn.classList.add('selected');
-      btn.addEventListener('click', function () { selectOption(i); });
+      if (answered) {
+        btn.disabled = true;
+        if (i === q.answer) btn.classList.add('correct-answer');
+        if (i === chosen && i !== q.answer) btn.classList.add('wrong-answer');
+      } else {
+        btn.addEventListener('click', function () { selectOption(i); });
+      }
       options.appendChild(btn);
     });
     app.appendChild(options);
 
+    if (answered) {
+      var correct = chosen === q.answer;
+      var box = el('div', 'feedback ' + (correct ? 'correct' : 'wrong'));
+      box.appendChild(el('div', 'feedback-title', correct
+        ? 'Correct.'
+        : 'Incorrect. The correct answer is ' + LETTERS[q.answer] + '. ' + q.options[q.answer]));
+      if (q.rationale) box.appendChild(el('div', 'rationale', q.rationale));
+      app.appendChild(box);
+    }
+
     var nav = el('div', 'nav-row');
     var next = el('button', 'btn', state.index === state.questions.length - 1 ? 'Finish' : 'Next');
     next.type = 'button';
-    next.disabled = state.answers[state.index] === null;
+    next.disabled = !answered;
     next.addEventListener('click', nextQuestion);
     nav.appendChild(next);
     app.appendChild(nav);
   }
 
   function selectOption(i) {
+    if (state.answers[state.index] !== null) return;
+    var q = state.questions[state.index];
     state.answers[state.index] = i;
-    var buttons = app.querySelectorAll('.option');
-    for (var b = 0; b < buttons.length; b++) {
-      buttons[b].classList.toggle('selected', b === i);
+
+    if (i === q.answer) {
+      removeWrong(state.subject, q.id);
+    } else {
+      addWrong(state.subject, q.id);
     }
-    app.querySelector('.nav-row .btn').disabled = false;
+    renderQuestion();
   }
 
   function nextQuestion() {
@@ -213,11 +275,14 @@
       if (a === state.questions[i].answer) score += 1;
     });
 
+    // A mistakes review closes the round, so the next session starts fresh.
+    if (state.mode === 'mistakes') saveUsed(state.subject, []);
+
     app.textContent = '';
     app.appendChild(el('h2', null, 'Answer key'));
 
     var summary = el('div', 'result-summary');
-    summary.appendChild(el('div', null, 'Subject: ' + SUBJECTS[state.subject].label));
+    summary.appendChild(el('div', null, 'Subject: ' + SUBJECTS[state.subject].label + (state.mode === 'mistakes' ? ' (mistakes review)' : '')));
     summary.appendChild(el('div', 'score', 'Score: ' + score + ' / ' + total));
     app.appendChild(summary);
 

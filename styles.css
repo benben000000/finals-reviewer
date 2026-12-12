@@ -173,10 +173,44 @@ button {
   border-color: var(--burgundy);
 }
 
-.option.selected {
-  background: var(--burgundy);
+.option:disabled {
+  cursor: default;
+}
+
+.option:disabled:hover {
+  border-color: var(--border);
+}
+
+.option.correct-answer {
+  border-color: #1d6b2f;
+  background: #eef7f0;
+  color: var(--text);
+}
+
+.option.wrong-answer {
   border-color: var(--burgundy);
-  color: #ffffff;
+  background: var(--burgundy-light);
+  color: var(--text);
+}
+
+.feedback {
+  margin: 0 0 20px;
+  padding: 12px 16px;
+  background: #faf7f8;
+  border-left: 4px solid var(--burgundy);
+}
+
+.feedback.correct {
+  border-left-color: #1d6b2f;
+}
+
+.feedback-title {
+  font-weight: bold;
+  margin-bottom: 4px;
+}
+
+.feedback .rationale {
+  margin-top: 4px;
 }
 
 .option-letter {
